@@ -38,7 +38,9 @@ test('students without a matric number can pay using JAMB, department, and 100L/
   await page.getByLabel('Level').selectOption('200')
   await expect(page.getByText('NGN 22,000.00', { exact: true })).toBeVisible()
 
-  await page.getByRole('button', { name: /Pay .* with Paystack/ }).click()
+  await expect(page.getByText('School of Science')).toHaveCount(0)
+  await expect(page.getByText(/Paystack/i)).toHaveCount(0)
+  await page.getByRole('button', { name: /^Pay NGN 22,000\.00$/ }).click()
   expect(checkout).toEqual({
     full_name: 'Fresh Student',
     email: 'fresh@example.invalid',

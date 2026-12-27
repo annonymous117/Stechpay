@@ -825,7 +825,7 @@ code.mono {
 /* Department draft form */
 .dept-draft {
   display: grid;
-  grid-template-columns: 0.8fr 1.6fr 1.4fr auto;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 8px;
   margin-bottom: 16px;
 }

@@ -1,6 +1,8 @@
 import io
 
 from django.conf import settings
+from django.utils.html import escape
+from reportlab.graphics import renderPDF
 from reportlab.graphics.barcode.qr import QrCodeWidget
 from reportlab.graphics.shapes import Drawing
 from reportlab.lib import colors
@@ -8,6 +10,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.platypus import (
+    Flowable,
     HRFlowable,
     Paragraph,
     SimpleDocTemplate,
@@ -18,6 +21,21 @@ from reportlab.platypus import (
 
 BRAND = colors.HexColor("#0f4c81")
 LIGHT = colors.HexColor("#eef4fa")
+
+
+class ClickableQR(Flowable):
+    """Vector QR code with an embedded clickable PDF URI link annotation."""
+
+    def __init__(self, drawing, url, size):
+        super().__init__()
+        self.drawing = drawing
+        self.url = url
+        self.width = size
+        self.height = size
+
+    def draw(self):
+        renderPDF.draw(self.drawing, self.canv, 0, 0)
+        self.canv.linkURL(self.url, (0, 0, self.width, self.height), relative=1)
 
 
 def generate_receipt_pdf(payment):
@@ -33,20 +51,30 @@ def generate_receipt_pdf(payment):
     )
 
     styles = getSampleStyleSheet()
-    title_style = ParagraphStyle("BrandTitle", parent=styles["Title"], textColor=BRAND, fontSize=22)
+    title_style = ParagraphStyle(
+        "BrandTitle",
+        parent=styles["Title"],
+        textColor=BRAND,
+        fontSize=17,
+        leading=21,
+        alignment=1,
+    )
     center_style = ParagraphStyle("Center", parent=styles["Normal"], alignment=1)
     meta_sub = ParagraphStyle("MetaSub", parent=styles["Normal"], fontSize=8, textColor=colors.HexColor("#555555"))
 
     story = [
-        Paragraph(settings.INSTITUTION_NAME, title_style),
+        Paragraph(escape(payment.association_display), title_style),
         Spacer(1, 2),
-        Paragraph("Bursary & Departmental Payments Portal", center_style),
+        Paragraph("Fee Payment Receipt", center_style),
         Spacer(1, 14),
         HRFlowable(width="100%", thickness=1.5, color=BRAND),
         Spacer(1, 10),
-        Paragraph("<b>TEST PAYMENT — NO REAL MONEY</b>" if payment.mode == "test" else "<b>OFFICIAL PAYMENT RECEIPT</b>", ParagraphStyle("ReceiptTitle", parent=center_style, fontSize=13)),
-        Spacer(1, 12),
     ]
+    if payment.mode == "test":
+        story.extend([
+            Paragraph("<b>TEST PAYMENT — NO REAL MONEY</b>", ParagraphStyle("ReceiptTitle", parent=center_style, fontSize=13)),
+            Spacer(1, 12),
+        ])
 
     rows = [
         ["Receipt No.", str(payment.receipt_id)],
@@ -99,24 +127,30 @@ def generate_receipt_pdf(payment):
     story.append(status_table)
     story.append(Spacer(1, 16))
 
-    # QR Code verification widget
+    # QR Code verification widget (both the QR graphic and printed URL are clickable links)
     verify_url = f"{settings.FRONTEND_URL.rstrip('/')}/verify?code={payment.receipt_id}"
-    qr_widget = QrCodeWidget(verify_url)
+    qr_size = 42 * mm
+    qr_widget = QrCodeWidget(verify_url, barLevel="M", barBorder=4)
     bounds = qr_widget.getBounds()
     qw = bounds[2] - bounds[0]
     qh = bounds[3] - bounds[1]
-    qr_drawing = Drawing(42 * mm, 42 * mm, transform=[42 * mm / qw, 0, 0, 42 * mm / qh, 0, 0])
+    qr_drawing = Drawing(qr_size, qr_size, transform=[qr_size / qw, 0, 0, qr_size / qh, 0, 0])
     qr_drawing.add(qr_widget)
+    qr_flowable = ClickableQR(qr_drawing, verify_url, qr_size)
+    escaped_url = escape(verify_url)
 
     verification_info = [
         [
-            qr_drawing,
+            qr_flowable,
             [
-                Paragraph("<b>Scan to Verify Receipt Authenticity</b>", ParagraphStyle("QRHead", parent=styles["Normal"], fontSize=9, textColor=BRAND)),
+                Paragraph("<b>Scan or Click to Verify Receipt</b>", ParagraphStyle("QRHead", parent=styles["Normal"], fontSize=9, textColor=BRAND)),
                 Spacer(1, 2 * mm),
-                Paragraph("Clearance officers and staff can scan this secure QR code using any phone camera to verify validity against official bursary records.", meta_sub),
+                Paragraph("Scan this QR code with a phone camera or tap the link below to verify validity directly against STechPay records.", meta_sub),
                 Spacer(1, 2 * mm),
-                Paragraph(f"Verification URL: {verify_url}", meta_sub),
+                Paragraph(
+                    f'Verification link: <a href="{escaped_url}" color="#0f4c81"><u>{escaped_url}</u></a>',
+                    meta_sub,
+                ),
             ],
         ]
     ]

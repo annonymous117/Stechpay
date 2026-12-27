@@ -599,6 +599,7 @@ def _department_json(d):
         "id": d.id,
         "code": d.code,
         "name": d.name,
+        "association_name": d.association_name,
         "subaccount_code": d.subaccount_code,
         "live_subaccount_code": d.live_subaccount_code,
         "is_active": d.is_active,

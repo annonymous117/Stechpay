@@ -3,12 +3,17 @@ import uuid
 from django.db import models
 from django.utils import timezone
 
-from .constants import DEFAULT_DEPARTMENTS, LEVEL_CHOICES, session_label, session_start_year
+from .constants import DEFAULT_ASSOCIATIONS, DEFAULT_DEPARTMENTS, LEVEL_CHOICES, session_label, session_start_year
 
 
 class Department(models.Model):
     code = models.CharField(max_length=10, unique=True, db_index=True)
     name = models.CharField(max_length=100)
+    association_name = models.CharField(
+        max_length=160,
+        blank=True,
+        help_text="Student association name printed at the top of PDF receipts.",
+    )
     subaccount_code = models.CharField(
         max_length=100,
         blank=True,
@@ -34,7 +39,14 @@ class Department(models.Model):
         departments = list(cls.objects.filter(is_active=True))
         if not departments and not cls.objects.exists():
             for code, name in DEFAULT_DEPARTMENTS.items():
-                cls.objects.get_or_create(code=code, defaults={"name": name, "is_active": True})
+                cls.objects.get_or_create(
+                    code=code,
+                    defaults={
+                        "name": name,
+                        "association_name": DEFAULT_ASSOCIATIONS.get(code, ""),
+                        "is_active": True,
+                    },
+                )
             departments = list(cls.objects.filter(is_active=True))
         return {d.code: d.name for d in departments}
 
@@ -44,6 +56,16 @@ def department_name(code):
     if dept:
         return dept.name
     return DEFAULT_DEPARTMENTS.get(code.upper(), code.upper())
+
+
+def department_association_name(code):
+    upper = (code or "").upper()
+    dept = Department.objects.filter(code=upper).first()
+    if dept and dept.association_name.strip():
+        return dept.association_name.strip()
+    if upper in DEFAULT_ASSOCIATIONS:
+        return DEFAULT_ASSOCIATIONS[upper]
+    return f"{department_name(upper)} Students' Association"
 
 
 class SessionConfig(models.Model):
@@ -171,6 +193,10 @@ class Payment(models.Model):
     @property
     def department_display(self):
         return department_name(self.department_code)
+
+    @property
+    def association_display(self):
+        return department_association_name(self.department_code)
 
     @property
     def receipt_available(self):
