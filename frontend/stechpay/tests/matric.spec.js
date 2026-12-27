@@ -24,11 +24,11 @@ test('DE and regular cohorts show the correct level and backend-priced request',
   await expect(page.getByText('300 Level', { exact: true })).toBeVisible()
   await page.getByRole('textbox', { name: 'Matric number', exact: true }).fill('STA/DE/26/003')
   await expect(page.getByText('200 Level', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: /with Paystack/ }).click()
+  await page.getByRole('button', { name: /^Pay\b/ }).click()
   await expect(page.getByText('STechPay is temporarily unavailable. Please try again shortly.')).toBeVisible()
   expect(checkout).toEqual({ full_name: 'Example Student', email: 'student@example.invalid', matric_number: 'STA/DE/26/003' })
   await page.getByRole('textbox', { name: 'Matric number', exact: true }).fill('202612345678AB')
-  await page.getByRole('button', { name: /with Paystack/ }).click()
+  await page.getByRole('button', { name: /^Pay\b/ }).click()
   await expect(page.getByText('Enter a valid matric number like STA/24/020 or STA/DE/25/020.')).toBeVisible()
 })
 

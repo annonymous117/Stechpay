@@ -7,6 +7,15 @@ DEFAULT_DEPARTMENTS = {
     "MCB": "Microbiology",
 }
 
+DEFAULT_ASSOCIATIONS = {
+    "STA": "National Association of Statistics Students of Nigeria (NASSON)",
+    "MCB": "National Association of Microbiology Students",
+    "CSC": "National Association of Computing Students (NACOS)",
+    "MTH": "National Association of Mathematics Students",
+    "PHY": "National Association of Physics Students",
+    "ICH": "Industrial Chemistry Students' Association",
+}
+
 DEPARTMENTS = DEFAULT_DEPARTMENTS
 
 MIN_LEVEL = 100

@@ -184,3 +184,69 @@ class JambAndPublicVerifyTests(TestCase):
         rev_res = anon.get("/api/receipts/verify/", {"code": str(payment.receipt_id)})
         self.assertFalse(rev_res.json()["valid"])
         self.assertEqual(rev_res.json()["payment"]["status"], "reversed")
+
+    def test_receipt_uses_department_association_header_and_clickable_qr_link(self):
+        import base64
+        import zlib
+        import re
+
+        def pdf_text(raw_pdf):
+            chunks = []
+            for m in re.finditer(rb"stream\r?\n(.*?)endstream", raw_pdf, re.S):
+                data = m.group(1).strip()
+                if data.endswith(b"~>"):
+                    data = base64.a85decode(data[:-2])
+                try:
+                    chunks.append(zlib.decompress(data))
+                except zlib.error:
+                    chunks.append(data)
+            return re.sub(rb"\s+", b" ", raw_pdf + b"\n" + b"\n".join(chunks))
+
+        sta_real = Department.objects.filter(code="STA").first()
+        if sta_real:
+            sta_real.is_active = True
+            sta_real.association_name = ""
+            sta_real.save()
+        else:
+            sta_real = Department.objects.create(code="STA", name="Statistics")
+        Fee.objects.create(department="STA", level=100, amount=Decimal("15000.00"))
+        resp = self.post_checkout({
+            "full_name": "Stat Student",
+            "email": "stat@example.invalid",
+            "identifier_type": "jamb",
+            "jamb_number": "202699998888CD",
+            "department_code": "STA",
+            "level": 100,
+        })
+        payment = Payment.objects.get(reference=resp.json()["reference"])
+        Payment.objects.filter(pk=payment.pk).update(
+            status=Payment.Status.SUCCESS,
+            allocation="applied",
+            paid_at=timezone.now(),
+        )
+        payment.refresh_from_db()
+
+        raw = pdf_text(generate_receipt_pdf(payment))
+        self.assertIn(b"National Association of Statistics Students of Nigeria", raw)
+        self.assertIn(b"NASSON", raw)
+        self.assertIn(b"Fee Payment Receipt", raw)
+        self.assertIn(b"TEST PAYMENT", raw)
+        self.assertNotIn(b"Bursary & Departmental Payments Portal", raw)
+        self.assertNotIn(b"School of Science and Technology", raw)
+        self.assertIn(f"/verify?code={payment.receipt_id}".encode(), raw)
+        self.assertIn(b"/URI", raw)
+
+        # Admin can customize association_name on a department and receipts reflect it.
+        admin_user = User.objects.create_superuser(username="assoc_admin", email="assoc@example.invalid")
+        self.client.force_login(admin_user)
+        patch_resp = self.client.patch(
+            f"/api/admin/departments/{sta_real.pk}/",
+            json.dumps({"association_name": "Custom Stats Association"}),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=self.client.cookies["csrftoken"].value,
+        )
+        self.assertEqual(patch_resp.status_code, 200)
+        self.assertEqual(patch_resp.json()["department"]["association_name"], "Custom Stats Association")
+        updated_raw = pdf_text(generate_receipt_pdf(payment))
+        self.assertIn(b"Custom Stats Association", updated_raw)
+

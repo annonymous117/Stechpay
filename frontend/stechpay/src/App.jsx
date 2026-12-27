@@ -183,7 +183,7 @@ function PaymentForm({ meta, onSuccess }) {
 
       {meta.payment_mode === 'test' && (
         <div className="mock-banner">
-          Paystack test mode — no real money will be collected.
+          Test mode — no real money will be collected.
         </div>
       )}
 
@@ -349,9 +349,9 @@ function PaymentForm({ meta, onSuccess }) {
         {banner && <div className="alert">{banner}</div>}
 
         <button className="btn primary block" disabled={submitting || meta.checkout_enabled === false} type="submit">
-          {submitting ? <Spinner /> : `Pay ${feeAmount ? naira(feeAmount) : ''} with Paystack`}
+          {submitting ? <Spinner /> : feeAmount ? `Pay ${naira(feeAmount)}` : 'Pay'}
         </button>
-        <p className="fine-print muted">Secured by Paystack · Official PDF Receipt with QR verification</p>
+        <p className="fine-print muted">Official PDF Receipt with QR verification</p>
       </form>
     </div>
   )
@@ -381,7 +381,7 @@ function ResultCard({ payment: initialPayment, onReset }) {
           ? `${payment.department} dues for ${payment.level} Level (${payment.session}) confirmed.`
           : 'The payment is pending, unsuccessful, or needs review. Check its status before starting another payment.'}
       </p>
-      {payment.mode === 'test' && <div className="alert">Paystack test payment — no real money collected.</div>}
+      {payment.mode === 'test' && <div className="alert">Test payment — no real money collected.</div>}
       {payment.allocation === 'duplicate' && <div className="alert">An additional charge was recorded. Contact the bursary for review.</div>}
 
       <dl className="detail-list">
@@ -532,7 +532,7 @@ function DepartmentRevenueChart({ chartData }) {
 /* Department & Course Management */
 function DepartmentsManager({ onChanged }) {
   const [departments, setDepartments] = useState([])
-  const [draft, setDraft] = useState({ code: '', name: '', subaccount_code: '', live_subaccount_code: '' })
+  const [draft, setDraft] = useState({ code: '', name: '', association_name: '', subaccount_code: '', live_subaccount_code: '' })
   const [edits, setEdits] = useState({})
   const [notice, setNotice] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -569,11 +569,12 @@ function DepartmentsManager({ onChanged }) {
         body: {
           code: draft.code.trim().toUpperCase(),
           name: draft.name.trim(),
+          association_name: draft.association_name.trim(),
           subaccount_code: draft.subaccount_code.trim(),
           live_subaccount_code: draft.live_subaccount_code.trim(),
         },
       })
-      setDraft({ code: '', name: '', subaccount_code: '', live_subaccount_code: '' })
+      setDraft({ code: '', name: '', association_name: '', subaccount_code: '', live_subaccount_code: '' })
       setNotice(`Department ${draft.code.toUpperCase()} created successfully.`)
       await load()
       onChanged()
@@ -646,6 +647,13 @@ function DepartmentsManager({ onChanged }) {
         />
         <input
           type="text"
+          placeholder="Receipt Association Name (optional)"
+          aria-label="Receipt association name for new department"
+          value={draft.association_name}
+          onChange={(e) => setDraft({ ...draft, association_name: e.target.value })}
+        />
+        <input
+          type="text"
           aria-label="Test subaccount for new department"
           placeholder="Test subaccount (ACCT_...)"
           value={draft.subaccount_code}
@@ -670,6 +678,7 @@ function DepartmentsManager({ onChanged }) {
           <tr>
             <th>Code</th>
             <th>Department / Course Name</th>
+            <th>Receipt Association</th>
             <th>Test subaccount</th>
             <th>Live subaccount</th>
             <th>Active</th>
@@ -694,6 +703,21 @@ function DepartmentsManager({ onChanged }) {
                       setEdits((prev) => ({
                         ...prev,
                         [d.id]: { ...prev[d.id], name: e.target.value },
+                      }))
+                    }
+                  />
+                </td>
+                <td>
+                  <input
+                    className="inline-input"
+                    type="text"
+                    aria-label={`${d.code} association name`}
+                    placeholder="Printed on PDF receipts"
+                    value={edit.association_name !== undefined ? edit.association_name : (d.association_name || '')}
+                    onChange={(e) =>
+                      setEdits((prev) => ({
+                        ...prev,
+                        [d.id]: { ...prev[d.id], association_name: e.target.value },
                       }))
                     }
                   />
@@ -1473,7 +1497,6 @@ export default function App() {
           <img src={logo} alt="STechPay logo" className="brand-logo" />
           <div>
             <strong>STechPay</strong>
-            <small>School of Science &amp; Technology</small>
           </div>
         </div>
         <nav className="tabs">
@@ -1526,7 +1549,7 @@ export default function App() {
       </main>
 
       <footer className="footer muted">
-        STechPay · Departmental Payment System · Powered by Paystack
+        STechPay · Departmental Payment System
       </footer>
     </div>
   )
