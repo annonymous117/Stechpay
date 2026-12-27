@@ -23,7 +23,7 @@ def send_payment_confirmation(payment):
         f"Your departmental dues payment was successful.\n\n"
         f"Receipt No.:   {payment.receipt_id}\n"
         f"Name:          {payment.full_name}\n"
-        f"Matric No.:    {payment.matric_number}\n"
+        f"{payment.identifier_label + ':':14} {payment.student_identifier}\n"
         f"Department:    {payment.department_display}\n"
         f"Level:         {payment.level} Level\n"
         f"Session:       {session_label(payment.session_start)}\n"
@@ -44,7 +44,7 @@ def send_payment_confirmation(payment):
         <p>Your departmental dues payment was <b style="color:#0a7d33">successful</b>.</p>
         <table style="width:100%;border-collapse:collapse;font-size:14px">
           <tr><td style="padding:6px;background:#eef4fa"><b>Receipt No.</b></td><td style="padding:6px">{escape(payment.receipt_id)}</td></tr>
-          <tr><td style="padding:6px;background:#eef4fa"><b>Matric Number</b></td><td style="padding:6px">{escape(payment.matric_number)}</td></tr>
+          <tr><td style="padding:6px;background:#eef4fa"><b>{escape(payment.identifier_label)}</b></td><td style="padding:6px">{escape(payment.student_identifier)}</td></tr>
           <tr><td style="padding:6px;background:#eef4fa"><b>Department</b></td><td style="padding:6px">{escape(payment.department_display)}</td></tr>
           <tr><td style="padding:6px;background:#eef4fa"><b>Level</b></td><td style="padding:6px">{escape(payment.level)} Level</td></tr>
           <tr><td style="padding:6px;background:#eef4fa"><b>Session</b></td><td style="padding:6px">{escape(session_label(payment.session_start))}</td></tr>

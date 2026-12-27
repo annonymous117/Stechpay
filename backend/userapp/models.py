@@ -102,9 +102,19 @@ class Payment(models.Model):
         REVERSED = "reversed", "Reversed"
         DISPUTED = "disputed", "Disputed"
 
+    class IdentifierType(models.TextChoices):
+        MATRIC = "matric", "Matric Number"
+        JAMB = "jamb", "JAMB Registration Number"
+
     full_name = models.CharField(max_length=120)
     email = models.EmailField()
-    matric_number = models.CharField(max_length=20, db_index=True)
+    identifier_type = models.CharField(
+        max_length=10,
+        choices=IdentifierType.choices,
+        default=IdentifierType.MATRIC,
+    )
+    matric_number = models.CharField(max_length=20, blank=True, db_index=True)
+    jamb_number = models.CharField(max_length=20, blank=True, db_index=True)
     department_code = models.CharField(max_length=10)
     level = models.PositiveIntegerField()
     session_start = models.PositiveIntegerField(default=session_start_year)
@@ -140,7 +150,19 @@ class Payment(models.Model):
         ]
 
     def __str__(self):
-        return f"{self.matric_number} - {self.status} - NGN {self.amount}"
+        return f"{self.student_identifier} - {self.status} - NGN {self.amount}"
+
+    @property
+    def student_identifier(self):
+        if self.identifier_type == self.IdentifierType.JAMB:
+            return self.jamb_number
+        return self.matric_number
+
+    @property
+    def identifier_label(self):
+        if self.identifier_type == self.IdentifierType.JAMB:
+            return "JAMB Reg. No."
+        return "Matric Number"
 
     @property
     def department(self):
@@ -156,14 +178,21 @@ class Payment(models.Model):
 
 
 class PaymentObligation(models.Model):
-    matric_number = models.CharField(max_length=20)
+    identifier_type = models.CharField(max_length=10, default="matric")
+    identifier_value = models.CharField(max_length=20, default="")
+    matric_number = models.CharField(max_length=20, blank=True)
     session_start = models.PositiveIntegerField()
     mode = models.CharField(max_length=4)
     fee_type = models.CharField(max_length=30, default="department_dues")
     active_attempt = models.ForeignKey(Payment, null=True, blank=True, on_delete=models.PROTECT, related_name="+")
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=["matric_number", "session_start", "mode", "fee_type"], name="unique_dues_obligation")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["identifier_type", "identifier_value", "session_start", "mode", "fee_type"],
+                name="unique_dues_obligation",
+            )
+        ]
 
 
 class GatewayEvent(models.Model):

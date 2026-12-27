@@ -5,6 +5,7 @@ from . import views, recovery
 urlpatterns = [
     path("csrf/", views.csrf_view),
     path("meta/", views.meta_view),
+    path("receipts/verify/", views.public_receipt_verify),
     path("receipts/recovery/", recovery.recovery_request),
     path("receipts/recovery/challenge/", recovery.recovery_challenge),
     path("receipts/recovery/confirm/", recovery.recovery_confirm),

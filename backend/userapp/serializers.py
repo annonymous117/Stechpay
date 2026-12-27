@@ -19,7 +19,36 @@ class StrictJSONParser(JSONParser):
 class CheckoutSerializer(serializers.Serializer):
     full_name = serializers.CharField(min_length=3, max_length=120)
     email = serializers.EmailField(max_length=254)
-    matric_number = serializers.CharField(max_length=40)
+    identifier_type = serializers.ChoiceField(
+        choices=[('matric', 'Matric Number'), ('jamb', 'JAMB Registration Number')],
+        default='matric',
+        required=False,
+    )
+    matric_number = serializers.CharField(max_length=40, required=False, allow_blank=True, default='')
+    jamb_number = serializers.CharField(max_length=40, required=False, allow_blank=True, default='')
+    department_code = serializers.CharField(max_length=10, required=False, allow_blank=True, default='')
+    level = serializers.IntegerField(required=False, allow_null=True, default=None)
+
+    def validate(self, attrs):
+        id_type = attrs.get('identifier_type') or 'matric'
+        attrs['identifier_type'] = id_type
+        if id_type == 'matric':
+            if not (attrs.get('matric_number') or '').strip():
+                raise serializers.ValidationError({'matric_number': 'Enter your matric number.'})
+        else:
+            errors = {}
+            if not (attrs.get('jamb_number') or '').strip():
+                errors['jamb_number'] = 'Enter your JAMB registration number.'
+            dept = (attrs.get('department_code') or '').strip().upper()
+            if not dept:
+                errors['department_code'] = 'Select your department.'
+            attrs['department_code'] = dept
+            level = attrs.get('level')
+            if level not in (100, 200):
+                errors['level'] = 'Select 100 Level or 200 Level (Direct Entry).'
+            if errors:
+                raise serializers.ValidationError(errors)
+        return attrs
 
 
 class VerificationSerializer(serializers.Serializer):
