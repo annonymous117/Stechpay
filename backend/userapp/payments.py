@@ -21,10 +21,18 @@ class CheckoutConflict(APIException):
 
 def reserve_checkout(data, parsed, fee, session_start, owner, key, subaccount):
     mode = paystack.configured_mode()
-    fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    identifier_type = parsed.get('identifier_type', 'matric')
+    identifier_value = parsed['normalized']
+    fingerprint_payload = dict(data, department_code=parsed['department_code'], level=parsed['level'])
+    fingerprint = hashlib.sha256(json.dumps(fingerprint_payload, sort_keys=True).encode()).hexdigest()
     with transaction.atomic():
         obligation, _ = PaymentObligation.objects.get_or_create(
-            matric_number=parsed['normalized'], session_start=session_start, mode=mode)
+            identifier_type=identifier_type,
+            identifier_value=identifier_value,
+            session_start=session_start,
+            mode=mode,
+            defaults={'matric_number': identifier_value if identifier_type == 'matric' else ''},
+        )
         obligation = PaymentObligation.objects.select_for_update().get(pk=obligation.pk)
         prior = CheckoutRequest.objects.select_related('payment').filter(owner_hash=owner, key=key).first()
         if prior:
@@ -136,10 +144,15 @@ def recover_initialization(payment):
     """Retry only the reserved reference. Never mint a new reference after an ambiguous timeout."""
     if payment.status != Payment.Status.PENDING or payment.authorization_url or payment.created_at > timezone.now() - timedelta(minutes=1):
         return
+    metadata = {'identifier_type': payment.identifier_type, 'session_start': payment.session_start}
+    if payment.identifier_type == 'jamb':
+        metadata['jamb_number'] = payment.jamb_number
+    else:
+        metadata['matric_number'] = payment.matric_number
     result = paystack.initialize_transaction(
         email=payment.email, amount=payment.amount, reference=payment.reference,
         callback_url=settings.FRONTEND_URL.rstrip('/') + '/callback',
-        metadata={'matric_number': payment.matric_number, 'session_start': payment.session_start},
+        metadata=metadata,
         subaccount=payment.subaccount_code or None)
     Payment.objects.filter(pk=payment.pk, authorization_url='').update(authorization_url=result['authorization_url'])
 

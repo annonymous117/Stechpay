@@ -868,3 +868,48 @@ code.mono {
 .error-page { max-width: 520px; margin: 3rem auto; text-align: center; }
 .error-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 24px; }
 .offline-notice { background: #fff4d6; color: #663e00; text-align: center; padding: 12px 20px; }
+
+.id-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 4px;
+}
+
+.id-toggle-btn {
+  border: 0;
+  background: transparent;
+  padding: 9px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.id-toggle-btn.active {
+  background: #fff;
+  color: var(--brand);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+.verify-card {
+  max-width: 640px;
+  margin: 0 auto;
+}
+
+.verify-note {
+  margin-top: 8px;
+  margin-bottom: 0;
+  font-size: 13.5px;
+}
+
+@media (max-width: 480px) {
+  .id-toggle {
+    grid-template-columns: 1fr;
+  }
+}

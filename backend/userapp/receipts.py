@@ -53,7 +53,7 @@ def generate_receipt_pdf(payment):
         ["Reference", payment.reference],
         ["Date Paid", payment.paid_at.strftime("%d %b %Y - %H:%M") if payment.paid_at else "-"],
         ["Student Name", payment.full_name],
-        ["Matric Number", payment.matric_number],
+        [payment.identifier_label, payment.student_identifier],
         ["Department", payment.department_display],
         ["Level", f"{payment.level} Level"],
         ["Session", f"{payment.session_start}/{str(payment.session_start + 1)[2:]}"],
@@ -100,7 +100,7 @@ def generate_receipt_pdf(payment):
     story.append(Spacer(1, 16))
 
     # QR Code verification widget
-    verify_url = f"{settings.FRONTEND_URL}/verify?code={payment.receipt_id}"
+    verify_url = f"{settings.FRONTEND_URL.rstrip('/')}/verify?code={payment.receipt_id}"
     qr_widget = QrCodeWidget(verify_url)
     bounds = qr_widget.getBounds()
     qw = bounds[2] - bounds[0]

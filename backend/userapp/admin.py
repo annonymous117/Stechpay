@@ -35,7 +35,9 @@ class PaymentAdmin(admin.ModelAdmin):
         return False
 
     list_display = (
+        "identifier_type",
         "matric_number",
+        "jamb_number",
         "full_name",
         "department_code",
         "level",
@@ -45,8 +47,8 @@ class PaymentAdmin(admin.ModelAdmin):
         "email_sent",
         "paid_at",
     )
-    list_filter = ("mode", "status", "allocation", "department_code", "level", "session_start")
-    search_fields = ("matric_number", "full_name", "email", "reference", "receipt_id")
+    list_filter = ("mode", "status", "allocation", "identifier_type", "department_code", "level", "session_start")
+    search_fields = ("matric_number", "jamb_number", "full_name", "email", "reference", "receipt_id")
     readonly_fields = (
         "reference",
         "receipt_id",

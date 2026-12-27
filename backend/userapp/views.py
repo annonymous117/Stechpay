@@ -43,10 +43,12 @@ from .constants import (
     session_label,
     session_start_year,
 )
+from .jamb import JAMB_ALLOWED_LEVELS, normalize_jamb, validate_jamb
 from .matric import normalize_matric, parse_matric
 from .models import Department, Fee, Payment, SessionConfig, GatewayEvent, LoginChallenge
 from .payments import reserve_checkout, reconcile, apply_verification, initialization_failed, sanitized_event, process_event
-from .security import AdminPermission, admin_verified, can_read_payment, owner_hash, set_owner_cookie, audit
+from .security import AdminPermission, admin_verified, can_read_payment, client_ip, owner_hash, set_owner_cookie, audit
+from .throttles import consume_limits
 from .serializers import CheckoutSerializer, VerificationSerializer, LoginSerializer, DepartmentSerializer, FeeSerializer, PaymentListSerializer, SessionSerializer
 from .receipts import generate_receipt_pdf
 
@@ -66,7 +68,11 @@ def _payment_summary(payment):
         "receipt_id": str(payment.receipt_id),
         "full_name": payment.full_name,
         "email": payment.email,
+        "identifier_type": payment.identifier_type,
         "matric_number": payment.matric_number,
+        "jamb_number": payment.jamb_number,
+        "student_identifier": payment.student_identifier,
+        "identifier_label": payment.identifier_label,
         "department_code": payment.department_code,
         "department": payment.department_display,
         "level": payment.level,
@@ -76,11 +82,36 @@ def _payment_summary(payment):
         "channel": payment.channel,
         "subaccount_code": payment.subaccount_code,
         "paid_at": payment.paid_at.isoformat() if payment.paid_at else None,
+        "last_verified_at": payment.last_verified_at.isoformat() if payment.last_verified_at else None,
         "receipt_url": (
             f"/api/payments/{payment.reference}/receipt/"
             if payment.receipt_available
             else None
         ),
+    }
+
+
+def _public_receipt_summary(payment):
+    return {
+        "receipt_id": str(payment.receipt_id),
+        "reference": payment.reference,
+        "mode": payment.mode,
+        "allocation": payment.allocation,
+        "status": payment.status,
+        "full_name": payment.full_name,
+        "identifier_type": payment.identifier_type,
+        "matric_number": payment.matric_number,
+        "jamb_number": payment.jamb_number,
+        "student_identifier": payment.student_identifier,
+        "identifier_label": payment.identifier_label,
+        "department_code": payment.department_code,
+        "department": payment.department_display,
+        "level": payment.level,
+        "session": f"{payment.session_start}/{str(payment.session_start + 1)[2:]}",
+        "amount": str(payment.amount),
+        "channel": payment.channel,
+        "paid_at": payment.paid_at.isoformat() if payment.paid_at else None,
+        "last_verified_at": payment.last_verified_at.isoformat() if payment.last_verified_at else None,
     }
 
 
@@ -154,10 +185,51 @@ def initiate_payment(request):
         return Response({"detail": "New payments are temporarily paused. Existing payments can still be verified and receipts retrieved."}, status=503)
     serializer = CheckoutSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
-    data = dict(serializer.validated_data)
-    data["email"] = data["email"].lower()
-    parsed = parse_matric(data["matric_number"])
-    data["matric_number"] = parsed["normalized"]
+    validated = serializer.validated_data
+    id_type = validated.get("identifier_type", "matric")
+    if id_type == "jamb":
+        normalized_jamb = validate_jamb(validated["jamb_number"])
+        dept_code = validated["department_code"].strip().upper()
+        active_depts = Department.get_active_map()
+        if dept_code not in active_depts:
+            raise ValidationError({"department_code": "Select an active department."})
+        level = validated["level"]
+        if level not in JAMB_ALLOWED_LEVELS:
+            raise ValidationError({"level": "Select 100 Level or 200 Level (Direct Entry)."})
+        parsed = {
+            "identifier_type": "jamb",
+            "normalized": normalized_jamb,
+            "department_code": dept_code,
+            "department_name": active_depts[dept_code],
+            "level": level,
+        }
+        data = {
+            "full_name": validated["full_name"],
+            "email": validated["email"].lower(),
+            "identifier_type": "jamb",
+            "matric_number": "",
+            "jamb_number": normalized_jamb,
+        }
+        metadata = {
+            "identifier_type": "jamb",
+            "jamb_number": normalized_jamb,
+            "session_start": SessionConfig.active_start(),
+        }
+    else:
+        parsed = parse_matric(validated["matric_number"])
+        parsed["identifier_type"] = "matric"
+        data = {
+            "full_name": validated["full_name"],
+            "email": validated["email"].lower(),
+            "identifier_type": "matric",
+            "matric_number": parsed["normalized"],
+            "jamb_number": "",
+        }
+        metadata = {
+            "identifier_type": "matric",
+            "matric_number": parsed["normalized"],
+            "session_start": SessionConfig.active_start(),
+        }
     owner = owner_hash(request)
     if not owner:
         return Response({"detail": "Refresh this page to start a secure checkout."}, status=403)
@@ -174,7 +246,9 @@ def initiate_payment(request):
         subaccount = (dept.live_subaccount_code if mode == 'live' else dept.subaccount_code).strip()
         if mode == 'live' and not subaccount:
             return Response({"detail": "Live payments are not yet available for this department. Contact the departmental coordinator."}, status=503)
-        payment, created = reserve_checkout(data, parsed, fee, SessionConfig.active_start(), owner, key, subaccount)
+        session_start = SessionConfig.active_start()
+        metadata["session_start"] = session_start
+        payment, created = reserve_checkout(data, parsed, fee, session_start, owner, key, subaccount)
         if not created:
             if payment.status != Payment.Status.PENDING:
                 return Response({"already_paid": payment.receipt_available, "payment": _payment_summary(payment)})
@@ -185,7 +259,7 @@ def initiate_payment(request):
             result = paystack.initialize_transaction(
                 email=payment.email, amount=payment.amount, reference=payment.reference,
                 callback_url=_callback_url(request),
-                metadata={"matric_number": payment.matric_number, "session_start": payment.session_start},
+                metadata=metadata,
                 subaccount=payment.subaccount_code or None)
         except paystack.PaystackError as exc:
             initialization_failed(payment, exc)
@@ -251,7 +325,8 @@ def receipt_pdf(request, reference):
     if not payment.receipt_available:
         return HttpResponse("Receipt available only for confirmed, allocated payments.", status=403)
     response = HttpResponse(generate_receipt_pdf(payment), content_type="application/pdf")
-    filename = f"receipt-{payment.matric_number.replace('/', '-')}-{payment.session_start}.pdf"
+    safe_id = (payment.student_identifier or str(payment.receipt_id)).replace('/', '-')
+    filename = f"receipt-{safe_id}-{payment.session_start}.pdf"
     response["Content-Disposition"] = f'attachment; filename="{filename}"'
     return response
 
@@ -445,9 +520,11 @@ def admin_payments(request):
     query = request.query_params.get("q", "").strip()
     if query:
         normalized_query = normalize_matric(query)
+        normalized_jamb = normalize_jamb(query)
         filter_q = Q(full_name__icontains=query) | Q(email__icontains=query)
-        for term in set([query, normalized_query]):
-            filter_q |= Q(matric_number__icontains=term)
+        for term in set([query, normalized_query, normalized_jamb]):
+            if term:
+                filter_q |= Q(matric_number__icontains=term) | Q(jamb_number__icontains=term)
         qs = qs.filter(filter_q)
 
     params = PaymentListSerializer(data=request.query_params)
@@ -486,6 +563,8 @@ def admin_payments_csv(request):
             "Channel",
             "Subaccount",
             "Paid At",
+            "Identifier Type",
+            "JAMB Reg. No.",
         ]
     )
     for p in Payment.objects.filter(mode=settings.PAYSTACK_MODE).iterator():
@@ -506,6 +585,8 @@ def admin_payments_csv(request):
                 _csv_text(p.channel or "-"),
                 _csv_text(p.subaccount_code or "-"),
                 p.paid_at.strftime("%Y-%m-%d %H:%M:%S") if p.paid_at else "-",
+                p.identifier_type,
+                p.jamb_number,
             ]
         )
     return response
@@ -629,6 +710,45 @@ def admin_fee_detail(request, fee_id):
     fee.save()
     audit(request, "fee.update", fee.pk, changes)
     return Response({"fee": _fee_json(fee)})
+
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def public_receipt_verify(request):
+    wait = consume_limits("public-receipt-verify", [(client_ip(request), 30, 60)])
+    if wait:
+        response = Response({"detail": "Too many verification requests. Please wait a moment and try again."}, status=429)
+        response["Retry-After"] = str(wait)
+        return response
+    code = str(request.query_params.get("code", "")).strip()
+    if not code:
+        return Response({"valid": False, "reason": "Scan a receipt QR code or enter the Receipt No. printed on the PDF."})
+    try:
+        receipt_uuid = uuid.UUID(code)
+    except ValueError:
+        return Response({"valid": False, "reason": "Invalid verification code. Scan the QR code directly from the receipt PDF."})
+    payment = Payment.objects.filter(receipt_id=receipt_uuid).first()
+    if payment is None:
+        return Response({"valid": False, "reason": "No receipt found for that verification code. Treat this receipt as unverified."})
+    if payment.mode != settings.PAYSTACK_MODE:
+        return Response({
+            "valid": False,
+            "reason": "This receipt belongs to a different payment mode. Test receipts cannot prove real payment.",
+            "payment": _public_receipt_summary(payment),
+        })
+    if not payment.receipt_available:
+        if payment.allocation == "duplicate":
+            reason = "Duplicate charge recorded; this payment requires bursary review."
+        elif payment.allocation == "review":
+            reason = f"Payment is {payment.status} and requires bursary review — not a valid paid receipt."
+        else:
+            reason = f"Payment exists but is {payment.status} — not a valid paid receipt."
+        return Response({
+            "valid": False,
+            "reason": reason,
+            "payment": _public_receipt_summary(payment),
+        })
+    return Response({"valid": True, "payment": _public_receipt_summary(payment)})
 
 
 @api_view(["GET"])

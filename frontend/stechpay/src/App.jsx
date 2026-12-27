@@ -3,11 +3,17 @@ import { api, naira } from './lib/api'
 import logo from './assets/logo.png'
 import './App.css'
 import AuthFlow from './components/AuthFlow'
+import PublicReceiptVerify from './components/PublicReceiptVerify'
 import ReceiptRecovery from './components/ReceiptRecovery'
 import { navigate } from './lib/navigation'
 import ErrorPage, { NetworkNotice } from './components/ErrorPage'
 
 const MATRIC_RE = /^([A-Z]{2,5})\/(?:(DE)\/)?(\d{2})\/(\d{2,6})$/
+const JAMB_RE = /^\d{12}[A-Z]{2}$/
+
+function normalizeJamb(raw) {
+  return String(raw || '').toUpperCase().replace(/[\s-]+/g, '')
+}
 
 function parseMatric(raw, sessionStart) {
   const value = String(raw || '').toUpperCase().replace(/[\s-]+/g, '')
@@ -31,14 +37,33 @@ function Spinner() {
 /* ------------------------------ Payment view ----------------------------- */
 
 function PaymentForm({ meta, onSuccess }) {
-  const [form, setForm] = useState({ full_name: '', email: '', matric_number: '' })
+  const [identifierType, setIdentifierType] = useState('matric')
+  const [form, setForm] = useState({
+    full_name: '',
+    email: '',
+    matric_number: '',
+    jamb_number: '',
+    department_code: '',
+    level: '',
+  })
   const [errors, setErrors] = useState({})
   const [submitting, setSubmitting] = useState(false)
   const [banner, setBanner] = useState(null)
 
-  const parsed = parseMatric(form.matric_number, meta.session_start)
+  const isJamb = identifierType === 'jamb'
+  const parsed = !isJamb ? parseMatric(form.matric_number, meta.session_start) : null
   const knownDept = parsed && meta.departments.some((d) => d.code === parsed.department)
-  const feeKey = parsed ? `${parsed.department}/${parsed.level}` : null
+  const normalizedJamb = isJamb ? normalizeJamb(form.jamb_number) : ''
+  const validJamb = isJamb && JAMB_RE.test(normalizedJamb)
+  const selectedLevel = isJamb && (form.level === '100' || form.level === '200') ? Number(form.level) : null
+  const selectedDeptObj = isJamb ? meta.departments.find((d) => d.code === form.department_code) : null
+
+  const activeDeptCode = isJamb ? (selectedDeptObj?.code || null) : (knownDept ? parsed.department : null)
+  const activeDeptName = isJamb
+    ? (selectedDeptObj?.name || null)
+    : (parsed && knownDept ? meta.departments.find((d) => d.code === parsed.department)?.name : null)
+  const activeLevel = isJamb ? selectedLevel : (parsed ? parsed.level : null)
+  const feeKey = activeDeptCode && activeLevel ? `${activeDeptCode}/${activeLevel}` : null
   const feeAmount = feeKey ? meta.fee_map[feeKey] : null
 
   const setField = (name, value) => {
@@ -46,24 +71,84 @@ function PaymentForm({ meta, onSuccess }) {
     setErrors((e) => ({ ...e, [name]: undefined }))
   }
 
+  function switchIdentifierType(next) {
+    setIdentifierType(next)
+    setErrors({})
+    setBanner(null)
+  }
+
   async function handleSubmit(event) {
     event.preventDefault()
     setBanner(null)
-    if (!parsed || !knownDept) {
-      setErrors({
-        matric_number: 'Enter a valid matric number like STA/24/020 or STA/DE/25/020.',
-      })
-      return
-    }
-    if (!feeAmount) {
-      setErrors({
-        matric_number: `No fee configured for ${parsed.department} ${parsed.level} Level yet. Contact the departmental coordinator.`,
-      })
-      return
+    let body
+    let signature
+    if (isJamb) {
+      const nextErrors = {}
+      if (!validJamb) {
+        nextErrors.jamb_number = 'Enter a valid JAMB registration number (12 digits followed by 2 letters, e.g. 202612345678AB).'
+      }
+      if (!selectedDeptObj) {
+        nextErrors.department_code = 'Select your department.'
+      }
+      if (!selectedLevel) {
+        nextErrors.level = 'Select 100 Level or 200 Level (Direct Entry).'
+      }
+      if (Object.keys(nextErrors).length) {
+        setErrors(nextErrors)
+        return
+      }
+      if (!feeAmount) {
+        setErrors({
+          level: `No fee configured for ${selectedDeptObj.name} ${selectedLevel} Level yet. Contact the departmental coordinator.`,
+        })
+        return
+      }
+      signature = JSON.stringify([
+        meta.payment_mode,
+        meta.session_start,
+        'jamb',
+        form.full_name.trim(),
+        form.email.trim().toLowerCase(),
+        normalizedJamb,
+        selectedDeptObj.code,
+        selectedLevel,
+      ])
+      body = {
+        full_name: form.full_name.trim(),
+        email: form.email.trim(),
+        identifier_type: 'jamb',
+        jamb_number: normalizedJamb,
+        department_code: selectedDeptObj.code,
+        level: selectedLevel,
+      }
+    } else {
+      if (!parsed || !knownDept) {
+        setErrors({
+          matric_number: 'Enter a valid matric number like STA/24/020 or STA/DE/25/020.',
+        })
+        return
+      }
+      if (!feeAmount) {
+        setErrors({
+          matric_number: `No fee configured for ${parsed.department} ${parsed.level} Level yet. Contact the departmental coordinator.`,
+        })
+        return
+      }
+      signature = JSON.stringify([
+        meta.payment_mode,
+        meta.session_start,
+        form.full_name.trim(),
+        form.email.trim().toLowerCase(),
+        parsed.normalized,
+      ])
+      body = {
+        full_name: form.full_name.trim(),
+        email: form.email.trim(),
+        matric_number: form.matric_number.trim(),
+      }
     }
     setSubmitting(true)
     try {
-      const signature = JSON.stringify([meta.payment_mode, meta.session_start, form.full_name.trim(), form.email.trim().toLowerCase(), parsed.normalized])
       let attempt
       try { attempt = JSON.parse(sessionStorage.getItem('stechpay.checkout')) } catch { /* Start a new request. */ }
       if (!attempt || attempt.signature !== signature) {
@@ -73,11 +158,7 @@ function PaymentForm({ meta, onSuccess }) {
       const result = await api('/payments/initiate/', {
         method: 'POST',
         headers: { 'Idempotency-Key': attempt.key },
-        body: {
-          full_name: form.full_name.trim(),
-          email: form.email.trim(),
-          matric_number: form.matric_number.trim(),
-        },
+        body,
       })
       if (result.payment) {
         if (result.payment.status !== 'pending') sessionStorage.removeItem('stechpay.checkout')
@@ -92,11 +173,6 @@ function PaymentForm({ meta, onSuccess }) {
       setSubmitting(false)
     }
   }
-
-  const derivedDeptName =
-    parsed && knownDept
-      ? meta.departments.find((d) => d.code === parsed.department)?.name
-      : null
 
   return (
     <div className="card payment-card">
@@ -140,47 +216,124 @@ function PaymentForm({ meta, onSuccess }) {
           {errors.email && <em className="field-error">{errors.email}</em>}
         </label>
 
-        <label className="field">
-          <span>Matric number</span>
-          <input
-            type="text"
-            className={`mono ${parsed ? (knownDept ? 'valid' : 'invalid') : ''}`}
-            value={form.matric_number}
-            placeholder="e.g. ICH/24/020"
-            spellCheck="false"
-            onChange={(e) => setField('matric_number', e.target.value.toUpperCase())}
-          />
-          {errors.matric_number && (
-            <em className="field-error">{errors.matric_number}</em>
-          )}
-          {!errors.matric_number && form.matric_number && !parsed && (
-            <em className="hint">Format: DEPT/YY/NNN or DEPT/DE/YY/NNN for Direct Entry.</em>
-          )}
-        </label>
+        <div className="field">
+          <span>Student ID type</span>
+          <div className="id-toggle" role="group" aria-label="Student ID type">
+            <button
+              type="button"
+              className={`id-toggle-btn ${!isJamb ? 'active' : ''}`}
+              aria-pressed={!isJamb}
+              onClick={() => switchIdentifierType('matric')}
+            >
+              I have a matric number
+            </button>
+            <button
+              type="button"
+              className={`id-toggle-btn ${isJamb ? 'active' : ''}`}
+              aria-pressed={isJamb}
+              onClick={() => switchIdentifierType('jamb')}
+            >
+              No matric number (JAMB)
+            </button>
+          </div>
+        </div>
 
-        <label className="field">
-          <span>Department / Course</span>
-          <select
-            value={parsed && knownDept ? parsed.department : ''}
-            disabled
-            className={parsed && knownDept ? '' : 'placeholder'}
-          >
-            <option value="">
-              {parsed && !knownDept ? `Unknown code “${parsed.department}”` : 'Derived from matric number'}
-            </option>
-            {knownDept && <option value={parsed.department}>{derivedDeptName}</option>}
-          </select>
-        </label>
+        {!isJamb ? (
+          <>
+            <label className="field">
+              <span>Matric number</span>
+              <input
+                type="text"
+                className={`mono ${parsed ? (knownDept ? 'valid' : 'invalid') : ''}`}
+                value={form.matric_number}
+                placeholder="e.g. ICH/24/020"
+                spellCheck="false"
+                onChange={(e) => setField('matric_number', e.target.value.toUpperCase())}
+              />
+              {errors.matric_number && (
+                <em className="field-error">{errors.matric_number}</em>
+              )}
+              {!errors.matric_number && form.matric_number && !parsed && (
+                <em className="hint">Format: DEPT/YY/NNN or DEPT/DE/YY/NNN for Direct Entry.</em>
+              )}
+            </label>
 
-        {parsed && knownDept && feeAmount && (
+            <label className="field">
+              <span>Department / Course</span>
+              <select
+                value={parsed && knownDept ? parsed.department : ''}
+                disabled
+                className={parsed && knownDept ? '' : 'placeholder'}
+              >
+                <option value="">
+                  {parsed && !knownDept ? `Unknown code “${parsed.department}”` : 'Derived from matric number'}
+                </option>
+                {knownDept && <option value={parsed.department}>{activeDeptName}</option>}
+              </select>
+            </label>
+          </>
+        ) : (
+          <>
+            <label className="field">
+              <span>JAMB registration number</span>
+              <input
+                type="text"
+                className={`mono ${form.jamb_number ? (validJamb ? 'valid' : 'invalid') : ''}`}
+                value={form.jamb_number}
+                placeholder="e.g. 202612345678AB"
+                spellCheck="false"
+                onChange={(e) => setField('jamb_number', e.target.value.toUpperCase())}
+              />
+              {errors.jamb_number && (
+                <em className="field-error">{errors.jamb_number}</em>
+              )}
+              {!errors.jamb_number && form.jamb_number && !validJamb && (
+                <em className="hint">Format: 12 digits followed by 2 letters (e.g. 202612345678AB).</em>
+              )}
+            </label>
+
+            <label className="field">
+              <span>Department / Course</span>
+              <select
+                value={form.department_code}
+                onChange={(e) => setField('department_code', e.target.value)}
+              >
+                <option value="">Select your department</option>
+                {meta.departments.map((d) => (
+                  <option key={d.code} value={d.code}>
+                    {d.name} ({d.code})
+                  </option>
+                ))}
+              </select>
+              {errors.department_code && (
+                <em className="field-error">{errors.department_code}</em>
+              )}
+            </label>
+
+            <label className="field">
+              <span>Level</span>
+              <select
+                value={form.level}
+                onChange={(e) => setField('level', e.target.value)}
+              >
+                <option value="">Select your level</option>
+                <option value="100">100 Level</option>
+                <option value="200">200 Level (Direct Entry)</option>
+              </select>
+              {errors.level && <em className="field-error">{errors.level}</em>}
+            </label>
+          </>
+        )}
+
+        {activeDeptName && activeLevel && feeAmount && (
           <div className="fee-preview">
             <div className="row">
               <span>Department</span>
-              <strong>{derivedDeptName}</strong>
+              <strong>{activeDeptName}</strong>
             </div>
             <div className="row">
-              <span>Derived Level</span>
-              <Badge>{parsed.level} Level</Badge>
+              <span>{isJamb ? 'Selected Level' : 'Derived Level'}</span>
+              <Badge>{activeLevel} Level</Badge>
             </div>
             <div className="row">
               <span>Session</span>
@@ -235,7 +388,10 @@ function ResultCard({ payment: initialPayment, onReset }) {
         {[
           ['Receipt No.', success ? payment.receipt_id : null],
           ['Student', payment.full_name],
-          ['Matric No.', payment.matric_number],
+          [
+            payment.identifier_label || (payment.identifier_type === 'jamb' ? 'JAMB Reg. No.' : 'Matric No.'),
+            payment.student_identifier || payment.matric_number || payment.jamb_number,
+          ],
           ['Department', payment.department],
           ['Level', `${payment.level} Level`],
           ['Session', payment.session],
@@ -844,7 +1000,7 @@ function PaymentsReport({ meta }) {
 
       <div className="filter-row">
         <input
-          placeholder="Search name, matric, email…"
+          placeholder="Search name, matric, JAMB, email…"
           value={filters.q}
           onChange={(e) => setFilters({ ...filters, q: e.target.value })}
         />
@@ -878,7 +1034,7 @@ function PaymentsReport({ meta }) {
           <tr>
             <th>Date</th>
             <th>Student</th>
-            <th>Matric</th>
+            <th>Matric / JAMB</th>
             <th>Dept / Level</th>
             <th>Amount</th>
             <th>Status</th>
@@ -904,7 +1060,7 @@ function PaymentsReport({ meta }) {
             <tr key={p.reference}>
               <td>{p.created_at ? new Date(p.created_at).toLocaleString() : '—'}</td>
               <td>{p.full_name}</td>
-              <td className="mono">{p.matric_number}</td>
+              <td className="mono">{p.student_identifier || p.matric_number || p.jamb_number}</td>
               <td>
                 {p.department} · {p.level}L
               </td>
@@ -1081,7 +1237,10 @@ function ReceiptChecker() {
           <dl className="detail-list">
             {[
               ['Student', p.full_name],
-              ['Matric No.', p.matric_number],
+              [
+                p.identifier_label || (p.identifier_type === 'jamb' ? 'JAMB Reg. No.' : 'Matric No.'),
+                p.student_identifier || p.matric_number || p.jamb_number,
+              ],
               ['Department', `${p.department} · ${p.level} Level`],
               ['Session', p.session],
               ['Amount', naira(p.amount)],
@@ -1268,7 +1427,13 @@ function AdminView({ meta, reloadMeta }) {
 export default function App() {
   const [location, setLocation] = useState(window.location.pathname + window.location.search)
   const path = location.split('?')[0].replace(/\/$/, '') || '/'
-  const tab = new URLSearchParams(window.location.search).has('admin') || ['/verify', '/sign-in', '/sign-in/verify', '/dashboard'].includes(path) ? 'admin' : path.startsWith('/receipts') ? 'receipts' : 'pay'
+  const tab = path === '/verify'
+    ? 'verify'
+    : new URLSearchParams(window.location.search).has('admin') || ['/sign-in', '/sign-in/verify', '/dashboard'].includes(path)
+      ? 'admin'
+      : path.startsWith('/receipts')
+        ? 'receipts'
+        : 'pay'
   const knownPath = ['/', '/callback', '/verify', '/sign-in', '/sign-in/verify', '/dashboard', '/receipts', '/receipts/verify'].includes(path)
   useEffect(() => {
     const update = () => setLocation(window.location.pathname + window.location.search)
@@ -1330,6 +1495,7 @@ export default function App() {
       <NetworkNotice />
       <main className="content">
         {!knownPath && <ErrorPage status="404" title="Page not found" message="This page may have moved. Return to home to continue." />}
+        {knownPath && tab === 'verify' && <PublicReceiptVerify key={location} />}
         {knownPath && tab === 'receipts' && <ReceiptRecovery key={path} />}
         {knownPath && result?.payment && (
           <ResultCard
@@ -1348,7 +1514,7 @@ export default function App() {
         {knownPath && !result?.payment && !result?.error && tab === 'admin' &&
           (meta ? <AdminView meta={meta} reloadMeta={loadMeta} /> : <Spinner />)}
 
-        {knownPath && tab !== 'receipts' && result?.error && <ErrorPage message={result.error} onRetry={() => {
+        {knownPath && tab !== 'receipts' && tab !== 'verify' && result?.error && <ErrorPage message={result.error} onRetry={() => {
           const reference = new URLSearchParams(window.location.search).get('reference')
           setResult(null)
           if (reference) api('/payments/verify/', { method: 'POST', body: { reference } })
